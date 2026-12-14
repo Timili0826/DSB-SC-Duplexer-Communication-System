@@ -122,7 +122,7 @@ TX power & \SI{-1.5}{dBm} at AD9363 output & Keeps EIRP within ISM limit (Sectio
 Carrier recovery & Squaring loop in Zynq DSP & Needed for coherent DSB-SC detection \\
 Fade margin & \SI{20}{dB} & Buildings and foliage along the path \\
 Target output SNR & $\geq$ \SI{15}{dB} & Intelligible telephone-grade voice \\
-User interface & \SI{3.5}{mm} TRRS headset, TLV320AIC3104 codec & Assignment \\
+Voice interface & External digital voice stream (\SI{300}{Hz}--\SI{3.4}{kHz}) & No local UI hardware \\
 \bottomrule
 \end{tabularx}
 \end{table}
@@ -292,10 +292,8 @@ loop, coherent mixer and filters can all run digitally in the Zynq.
 \label{fig:block}
 \end{figure}
 
-On the audio side, the operator's TRRS headset connects to a TI TLV320AIC3104
-codec, which provides the microphone preamplifier, a 16-bit voice ADC and DAC,
-and a driver for the \SI{32}{\ohm} earpiece. Audio samples reach the Zynq-7010
-over I\textsuperscript{2}S. In the transmit direction the Zynq applies a 4th-order
+Assuming no local audio codec or headset hardware, digital voice samples
+(\SI{300}{Hz}--\SI{3.4}{kHz}) interface directly with the Zynq-7010. In the transmit direction the Zynq applies a 4th-order
 \SI{3.4}{kHz} Butterworth low-pass filter and passes the samples to the AD9363
 on its P0 data port, where the 12-bit DAC, transmit filter and mixer produce the
 DSB-SC signal at \SI{906}{MHz}.
@@ -346,8 +344,6 @@ FDD duplexer & MCV Microwave DCM series (906/\SI{924}{MHz}) & $\approx$\SI{2.0}{
 Antenna & TE Connectivity/Linx ANT-916-CW-QW & 865--\SI{965}{MHz}, \SI{+1.8}{dBi}, \SI{50}{\ohm} RP-SMA & 1 \\
 AC-coupling caps & Murata GRM1555C1H101JA01D & \SI{100}{pF} C0G, RX1A\_P coupling and XTALN input & 2 \\
 AD9363 passives & Vishay \SI{14.3}{k\ohm} 1\%; Murata \SI{1}{\micro F} + \SI{1}{\ohm} & RBIAS reference; VCO LDO RC networks & 1 set \\
-Audio codec & TI TLV320AIC3104IRHBR & Mic preamp, 16-bit voice ADC/DAC (I\textsuperscript{2}S), \SI{32}{\ohm} driver & 1 \\
-Headset & COTS \SI{3.5}{mm} TRRS headset & Electret boom mic + \SI{32}{\ohm} earpiece & 1 \\
 \bottomrule
 \end{tabularx}
 \par}
@@ -664,7 +660,6 @@ the two stations and measure the link across campus.
 \bibitem{ug570} Analog Devices, \emph{AD9361 Reference Manual UG-570} (shared AD936x architecture).
 \bibitem{adres} Analog Devices, \emph{SDR Integrated Transceiver Design Resources} (AD9363 design-file package), 2025.
 \bibitem{zynq} AMD/Xilinx, \emph{Zynq-7000 SoC Data Sheet} (XC7Z010).
-\bibitem{tlv} Texas Instruments, \emph{TLV320AIC3104 Low-Power Stereo Audio Codec Data Sheet}.
 \bibitem{parts} Manufacturer data sheets for the parts listed in Section~\ref{sec:bom} (ECS, Johanson Technology, Coilcraft, MCV Microwave, TE Connectivity/Linx, Murata, Vishay).
 \bibitem{fcc} U.S. Code of Federal Regulations, 47 CFR \S15.249, \emph{Operation within the bands 902--928 MHz, 2400--2483.5 MHz, 5725--5875 MHz, and 24.0--24.25 GHz}.
 \bibitem{matlab} MathWorks, \emph{MATLAB and Simulink documentation} (Signal Processing Toolbox: \texttt{butter}, \texttt{xcorr}).
@@ -699,7 +694,7 @@ LO resolution / jitter & \SI{2.4}{Hz} step / \ang{0.3} rms \\
 TX carrier leakage & \SI{-50}{dBc} \\
 Predicted SNR (link budget) & \SI{17.3}{dB} \\
 Simulated output SNR & \SI{16.92}{dB} (locked), \SI{16.15}{dB} (realistic squaring loop) \\
-Operator interface & \SI{3.5}{mm} TRRS headset (electret mic, \SI{32}{\ohm} earpiece) \\
+Voice interface & External digital voice stream (\SI{300}{Hz}--\SI{3.4}{kHz}, no local UI) \\
 Power rails & \SI{+1.3}{V}, \SI{+1.8}{V}, \SI{+3.3}{V} from host power board \\
 \bottomrule
 \end{tabularx}
