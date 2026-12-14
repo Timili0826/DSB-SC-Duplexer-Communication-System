@@ -14,7 +14,7 @@ Campus), built around the Analog Devices AD9363 RF agile transceiver
 | `design/analysis/` | Hardware-to-simulation mapping and Case 1–4 analysis |
 | `simulation/matlab/` | `Script342.m` (Section 5c verification script) and the Simulink model `FinalPrj.slx` |
 | `simulation/figures/` | Exported simulation figures used in the report |
-| `report/` | Final project report (source and PDF) |
+| `report/` | Final project report PDF; LaTeX source in `report/latex/` (`main.tex` + `figures/`, builds with `latexmk -pdf main.tex` or on Overleaf) |
 
 ## Running the simulation
 
