@@ -1,0 +1,582 @@
+\documentclass[11pt,letterpaper]{article}
+
+\usepackage[margin=1in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{float}
+\usepackage[font=small,labelfont=bf]{caption}
+\usepackage{enumitem}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage[hidelinks]{hyperref}
+
+\graphicspath{{figures/}}
+\setlist{itemsep=2pt,topsep=4pt}
+\newcolumntype{L}{>{\raggedright\arraybackslash}X}
+\renewcommand{\arraystretch}{1.15}
+\sisetup{detect-all}
+
+\begin{document}
+
+% ---------------------------------------------------------------------------
+% Cover page
+% ---------------------------------------------------------------------------
+\begin{titlepage}
+  \centering
+  \vspace*{2.5cm}
+  {\Huge ESE 342\par}
+  \vspace{0.3cm}
+  {\Large\itshape Communication Systems\par}
+  \vspace{2cm}
+  {\Large\bfseries Design Project 1 Report\par}
+  \vspace{0.4cm}
+  {\LARGE\bfseries DSB-SC Full-Duplex Audio Radio for\\[2pt] Point-to-Point Communication\par}
+  \vspace{0.5cm}
+  {\large SBU West Campus (Station A) $\leftrightarrow$ East Campus (Station B)\\
+  based on the Analog Devices AD9363\par}
+  \vfill
+  {\large\bfseries Team members\par}
+  \vspace{0.2cm}
+  {\large Benji Shi (Team Leader)\par Tim Li\par}
+  \vspace{2cm}
+  {\large December 2026\par}
+\end{titlepage}
+
+\tableofcontents
+\newpage
+
+% ---------------------------------------------------------------------------
+\section*{Summary}
+\addcontentsline{toc}{section}{Summary}
+
+This project designs a full-duplex DSB-SC voice radio that links two operators,
+one on the SBU West Campus and one on the East Campus, about \SI{1}{km} apart.
+Each operator uses a standard headset with a microphone and earpiece. Both
+stations are built around the Analog Devices AD9363 RF transceiver, which runs
+in frequency division duplex (FDD) mode. Station~A transmits at \SI{906}{MHz}
+and receives at \SI{924}{MHz}, and Station~B uses the same two frequencies
+swapped, so both people can talk and listen at the same time. A single ceramic
+duplexer lets one antenna serve both directions.
+
+Most of the signal processing is done inside the AD9363 and a Xilinx Zynq-7010
+SoC: the \SI{3.4}{kHz} voice filters, the squaring-loop carrier recovery, the
+coherent mixer and the gain scaling. Outside the AD9363 the RF circuit is only a
+balun, two bias chokes, the duplexer, a coupling capacitor and the antenna.
+Every part in the Bill of Materials is a real catalog part.
+
+The link budget, with a \SI{20}{dB} fade margin, predicts about \SI{17.3}{dB}
+SNR at the receiver. A Simulink model that includes the real BOM losses, AD9363
+carrier leakage, PLL jitter and 12-bit ADC was used to verify the design. The
+locked baseline (Case~1) recovers the voice tone at \textbf{\SI{16.92}{dB}
+SNR}. A realistic case with squaring-loop phase error and jitter (Case~2)
+reaches \textbf{\SI{16.15}{dB}}, both above the \SI{15}{dB} voice-quality
+target. Two stress cases show why carrier recovery is required: a
+\ang{60} static phase error drops SNR to \SI{5.35}{dB}, and an uncorrected
+\SI{2.4}{Hz} frequency offset causes a deep fade every \SI{0.208}{s}. All
+results are from simulation. No hardware was built or tested.
+
+% ---------------------------------------------------------------------------
+\section{Project Requirements and Specifications}
+
+\subsection{Requirements from the assignment}
+\begin{itemize}
+  \item Full-duplex audio (voice) link using DSB-SC modulation.
+  \item Point-to-point between two stations on the SBU West and East campuses.
+  \item Each operator connects through an integrated headset with microphone and speaker.
+  \item Built around the AD9363, using as many of its features as possible to keep external circuitry small.
+  \item Real components with part numbers, and simulation to verify the sub-assemblies and the complete system.
+\end{itemize}
+
+\subsection{Derived system specifications}
+
+\begin{table}[H]
+\centering
+\caption{System specifications.}
+\label{tab:spec}
+\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+Parameter & Specification & Basis \\
+\midrule
+Link distance & $\sim$\SI{1}{km} line of sight, West to East Campus & Campus geography \\
+Frequency band & 902--\SI{928}{MHz} ISM band & Unlicensed; within AD9363 range (\SI{325}{MHz}--\SI{3.8}{GHz}) \\
+Duplex method & FDD: \SI{906}{MHz} and \SI{924}{MHz} & AD9363 FDD mode; \SI{18}{MHz} spacing for the duplexer \\
+Station A / B & A: TX 906, RX \SI{924}{MHz}; B: TX 924, RX \SI{906}{MHz} & Same hardware, LOs swapped in software \\
+Modulation & DSB-SC (suppressed carrier) & Assignment \\
+Audio bandwidth & \SI{300}{Hz} -- \SI{3.4}{kHz} & Telephone voice band \\
+RF bandwidth & \SI{6.8}{kHz} ($2\times\SI{3.4}{kHz}$) & DSB-SC occupies twice the message bandwidth \\
+TX power & \SI{-1.5}{dBm} at AD9363 output & Keeps EIRP within ISM limit (Section~\ref{sec:theory}) \\
+Carrier recovery & Squaring loop in Zynq DSP & Needed for coherent DSB-SC detection \\
+Fade margin & \SI{20}{dB} & Buildings and foliage along the path \\
+Target output SNR & $\geq$ \SI{15}{dB} & Intelligible telephone-grade voice \\
+User interface & \SI{3.5}{mm} TRRS headset, TLV320AIC3104 codec & Assignment \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Possible Solutions}
+
+All candidate designs use the AD9363 and the same audio and DSP front end. They
+differ in how the two directions share the antenna and the spectrum, and in how
+the receiver recovers the suppressed carrier. Figure~\ref{fig:options} shows the
+three duplexing options and Table~\ref{tab:duplex} compares them.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{duplexing_options.png}
+\caption{Duplexing options considered. Option A was chosen.}
+\label{fig:options}
+\end{figure}
+
+\begin{table}[H]
+\centering
+\caption{Comparison of duplexing options.}
+\label{tab:duplex}
+\small
+\begin{tabularx}{\textwidth}{@{}l L L L@{}}
+\toprule
+ & A: FDD, duplexer (chosen) & B: TDD, T/R switch & C: FDD, two antennas \\
+\midrule
+Technical & True simultaneous talk and listen. Uses the AD9363 FDD mode directly. Duplexer gives $>\SI{45}{dB}$ TX-to-RX isolation.
+ & Only one direction at a time, so full duplex needs fast time slots, buffering and timing sync between stations. Adds delay.
+ & Simultaneous, no duplexer loss. Isolation depends on antenna spacing, which is hard to guarantee in a small enclosure. \\
+\addlinespace
+Budgetary & One duplexer and one antenna per station. & Cheapest RF parts (switch only), but more DSP and firmware work. & Extra antenna, cable and mounting per station. \\
+\addlinespace
+Economic & Low part count and simple assembly. & Development time for TDD framing. & Larger, more parts to install. \\
+\addlinespace
+Environmental & Single small whip antenna; very low TX power. & Same low power; one channel used. & Two antennas per site; more visual and mounting impact. \\
+\addlinespace
+Main drawback & About \SI{2}{dB} loss per path in the duplexer. & Not naturally full duplex. & Poor and uncertain isolation. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Three ways of recovering the carrier for coherent detection were also compared
+(Table~\ref{tab:carrier}). A transmitted pilot tone is simple, but it spends
+transmit power on a carrier, which works against the point of DSB-SC. A Costas
+loop performs well but needs two mixing branches and a loop filter. The squaring
+loop needs only a squarer, a band-pass filter at twice the IF, a limiter and a
+divide-by-two, all of which fit easily in the Zynq fabric. The squaring loop has
+a \ang{180} phase ambiguity, but for audio a sign flip cannot be heard, so it
+does not matter here.
+
+\begin{table}[H]
+\centering
+\caption{Carrier recovery options.}
+\label{tab:carrier}
+\small
+\begin{tabularx}{\textwidth}{@{}l L L@{}}
+\toprule
+Method & Advantages & Disadvantages \\
+\midrule
+Pilot tone & Simplest receiver & Uses TX power and spectrum on a carrier \\
+Costas loop & Good noise performance & Two branches and a loop filter; more DSP \\
+Squaring loop (chosen) & Simple, all digital, tracks frequency drift automatically & \ang{180} ambiguity (inaudible); BPF detuning adds phase error \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\paragraph{Choice.} Option A with a squaring loop meets the full-duplex
+requirement with the fewest external parts, and it uses the AD9363 FDD mode,
+integrated PLLs, ADC/DAC and AGC as the assignment intends.
+
+% ---------------------------------------------------------------------------
+\section{Optimal Solution}
+
+\subsection{Detailed block diagram and sub-assemblies}
+
+Figure~\ref{fig:block} shows Station~A. Station~B uses identical hardware, with
+the TX and RX LO frequencies swapped in software.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{station_a_block_diagram.png}
+\caption{Station A hardware block diagram (\SI{906}{MHz} TX / \SI{924}{MHz} RX).}
+\label{fig:block}
+\end{figure}
+
+\paragraph{Audio and headset.} The operator's TRRS headset connects to a TI
+TLV320AIC3104 codec, which provides the microphone preamplifier, 16-bit voice
+ADC/DAC and the \SI{32}{\ohm} earpiece driver. Audio passes to the Zynq over I\textsuperscript{2}S.
+
+\paragraph{Baseband DSP (Zynq-7010).} On the transmit side a 4th-order
+\SI{3.4}{kHz} Butterworth low-pass filter limits the voice band before it is
+sent to the AD9363 on the P0 data port. On the receive side the \SI{50}{kHz}
+low-IF samples from the P1 port feed both the coherent mixer and the squaring
+loop ($x^2 \rightarrow \SI{100}{kHz}$ BPF $\rightarrow$ hard limiter
+$\rightarrow \div 2$), which regenerates the \SI{50}{kHz} carrier. The mixer
+output is filtered by a \SI{3.4}{kHz} 4th-order Butterworth LPF to remove the
+\SI{100}{kHz} mixing product, then scaled by 4 to restore unity gain
+($0.5_{\text{AGC}} \times 0.5_{\text{mixer}} \times 4 = 1$). The Zynq also
+configures the AD9363 over SPI. Resource use is about 10\% of the device
+(Appendix~\ref{app:bom}).
+
+\paragraph{AD9363 transceiver.} The 12-bit DAC, TX filter and TX mixer generate
+the DSB-SC signal at \SI{906}{MHz}. The receive path is LNA, AGC, RX mixer,
+filter and 12-bit ADC. The RX LO is set to \SI{923.95}{MHz}, so the
+\SI{924}{MHz} signal appears at a \SI{50}{kHz} low IF. Both LOs come from the
+integrated fractional-N PLLs (\SI{2.4}{Hz} step), referenced to a \SI{40}{MHz}
+$\pm$\SI{0.5}{ppm} TCXO (ECS-TXO-25CSMV-400).
+
+\paragraph{RF front end.} The differential TX1A output is converted to
+\SI{50}{\ohm} single-ended by a Johanson 1:1 balun, with two \SI{100}{nH}
+Coilcraft chokes injecting the \SI{+1.3}{V} bias. A 906/\SI{924}{MHz} ceramic
+FDD duplexer connects the TX and RX paths to one \SI{915}{MHz} quarter-wave whip
+antenna (\SI{+1.8}{dBi}). The RX path enters RX1A through a \SI{100}{pF}
+AC-coupling capacitor.
+
+% ---------------------------------------------------------------------------
+\subsection{Theoretical analysis of the link}
+\label{sec:theory}
+
+\paragraph{Link budget.} Table~\ref{tab:budget} uses the BOM losses and
+free-space path loss at \SI{924}{MHz} (the higher, worse-case frequency) over
+\SI{1}{km}, plus a \SI{20}{dB} fade margin:
+\begin{equation}
+  \text{FSPL} = 20\log_{10} d + 20\log_{10} f - 147.55
+  = \SI{91.8}{dB} \qquad (d = \SI{1}{km},\ f = \SI{924}{MHz}).
+\end{equation}
+
+\begin{table}[H]
+\centering
+\caption{Link budget (\SI{924}{MHz}, \SI{1}{km}, \SI{20}{dB} fade margin).}
+\label{tab:budget}
+\small
+\begin{tabularx}{\textwidth}{@{}L r r@{}}
+\toprule
+Item & Value & Running total \\
+\midrule
+AD9363 TX output power & \SI{-1.5}{dBm} & \SI{-1.5}{dBm} \\
+TX balun (Johanson 0900BL15C0050001E) & \SI{-1.2}{dB} & \SI{-2.7}{dBm} \\
+TX duplexer path & \SI{-2.0}{dB} & \SI{-4.7}{dBm} \\
+TX antenna gain & \SI{+1.8}{dBi} & \SI{-2.9}{dBm} (EIRP) \\
+Free-space path loss, \SI{1}{km} at \SI{924}{MHz} & \SI{-91.8}{dB} & \SI{-94.7}{dBm} \\
+Building/foliage fade margin & \SI{-20.0}{dB} & \SI{-114.7}{dBm} \\
+RX antenna gain & \SI{+1.8}{dBi} & \SI{-112.9}{dBm} \\
+RX duplexer path & \SI{-2.0}{dB} & \SI{-114.9}{dBm} \\
+AC-coupling capacitor + PCB/SMA traces & \SI{-0.5}{dB} & \SI{-115.4}{dBm} (received) \\
+\midrule
+Thermal noise $kTB$ in \SI{6.8}{kHz} & $-174 + 38.3$ & \SI{-135.7}{dBm} \\
+Receiver NF (\SI{2.5}{dB}) + single-ended penalty (\SI{0.5}{dB}) & \SI{+3.0}{dB} & \SI{-132.7}{dBm} (noise) \\
+\midrule
+\textbf{SNR at receiver} & & \textbf{\SI{17.3}{dB}} \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+The noise is counted over the full \SI{6.8}{kHz} DSB-SC bandwidth, which is
+conservative. Coherent DSB-SC detection has a figure of merit of 1, so the
+output SNR equals the channel SNR referred to the \SI{3.4}{kHz} message band, up
+to \SI{3}{dB} more than shown. Even with the \SI{20}{dB} fade margin, the link
+meets the \SI{15}{dB} target with \SI{2.3}{dB} to spare. The \SI{6.2}{dB} of
+total front-end degradation (balun 1.2, duplexers $2\times2.0$, capacitor 0.1,
+NF penalty 0.5, traces \SI{0.4}{dB}) is the same value used in the simulation.
+
+\paragraph{Regulatory check.} The EIRP is about \SI{-2.9}{dBm}. FCC Part 15.249
+limits the field strength in 902--\SI{928}{MHz} to \SI{50}{mV/m} at \SI{3}{m},
+which corresponds to about \SI{-1.2}{dBm} EIRP, so the chosen \SI{-1.5}{dBm}
+output power keeps the station within the unlicensed limit.
+
+\paragraph{Coherent detection with phase and frequency error.} The received IF
+signal is $r(t) = m(t)\cos(2\pi f_{\text{IF}} t) + n(t)$. Multiplying by the
+recovered carrier $\cos\!\big(2\pi(f_{\text{IF}}+\Delta f)t + \Delta\phi\big)$
+and low-pass filtering gives
+\begin{equation}
+  y(t) = \tfrac{1}{2}\, m(t)\cos(2\pi\Delta f\, t + \Delta\phi) + n'(t).
+\end{equation}
+With a static phase error $\Delta\phi$ and rms phase jitter $\sigma_\phi$ the
+recovered amplitude is scaled by
+$\alpha = \cos(\Delta\phi)\, e^{-\sigma_\phi^2/2}$, and the error relative to the
+original message is
+\begin{equation}
+  \text{NMSE} = (1-\alpha)^2 + \frac{P_{\text{noise}}}{P_{\text{signal}}},
+  \qquad \text{SNR} = -10\log_{10}(\text{NMSE}).
+  \label{eq:nmse}
+\end{equation}
+In the simulation model the lossless channel noise variance of 0.047 gives
+\SI{22.87}{dB}. Raising it to 0.196 to represent the \SI{6.2}{dB} front-end
+loss gives a noise-only prediction of $22.87 - 6.20 = \SI{16.67}{dB}$ (NMSE
+2.154\%). Table~\ref{tab:predict} applies \eqref{eq:nmse} to each simulated
+case. A frequency offset $\Delta f$ makes the output fade as
+$|\cos(2\pi\Delta f\, t)|$, with nulls every $1/(2\Delta f)$.
+
+\begin{table}[H]
+\centering
+\caption{Theoretical predictions for the simulated cases.}
+\label{tab:predict}
+\small
+\begin{tabular}{@{}l l r r@{}}
+\toprule
+Case & Setup & Predicted SNR & Predicted NMSE \\
+\midrule
+1: Locked baseline & $\Delta\phi = 0$, $\sigma_\phi = \ang{0.3}$ & \SI{16.67}{dB} & 2.15\% \\
+2: Squaring loop (realistic) & $\Delta\phi = \ang{15}$, $\sigma_\phi = \ang{1.5}$ & \SI{16.44}{dB} & 2.27\% \\
+3: Large static phase error & $\Delta\phi = \ang{60}$, $\sigma_\phi = \ang{0.3}$ & \SI{5.66}{dB} & 27.2\% \\
+4: Open-loop frequency offset & $\Delta f = \SI{2.4}{Hz}$ & nulls every \SI{0.208}{s} & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\paragraph{Frequency drift.} Each station's TCXO is accurate to
+$\pm$\SI{0.5}{ppm}, which is up to $\pm$\SI{462}{Hz} at \SI{924}{MHz}. The
+squaring loop derives the RX carrier from the received signal itself, so this
+drift does not leave a frequency error at the mixer. It only moves the doubled
+\SI{100}{kHz} tone slightly off the centre of the BPF, which shows up as a
+static phase error (about \ang{15} after the $\div 2$, Case~2).
+
+% ---------------------------------------------------------------------------
+\subsection{Simulation results}
+
+The system was modelled in Simulink (\texttt{FinalPrj.slx},
+Figure~\ref{fig:model}) at $f_s = \SI{250}{kHz}$, with the RF carrier
+represented by a \SI{50}{kHz} low-IF equivalent so the model runs without GHz
+sampling. Each block maps to a hardware effect: \SI{-50}{dBc} TX carrier
+leakage (gain 0.00316), AWGN of variance 0.196 for the channel and front-end
+losses, $0.5\times$ AGC, $\pm$\SI{0.625}{V} ADC clipping and 12-bit
+quantization, an RX LO with adjustable $\Delta f$, $\Delta\phi$ and Gaussian
+phase jitter, and the \SI{3.4}{kHz} 4th-order Butterworth LPF with $4\times$
+gain. A \SI{1}{kHz} tone stands in for the voice signal. The script
+\texttt{Script342.m} runs the four cases, aligns the output with the input by
+cross-correlation, discards the first \SI{10}{ms} of filter transient and
+computes SNR and NMSE.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=\textwidth]{simulink_model.png}
+\caption{Simulink model of one link direction.}
+\label{fig:model}
+\end{figure}
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{Fig_5c_1_TX_Waveform.png}
+\caption{Transmitted \SI{50}{kHz} low-IF DSB-SC signal.}
+\label{fig:txwave}
+\end{figure}
+
+Figure~\ref{fig:txwave} shows the transmitted signal. The envelope follows
+$|m(t)|$ and the carrier phase reverses each time the \SI{1}{kHz} message
+crosses zero, which is the expected DSB-SC shape. There is no carrier component
+visible apart from the small leakage.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{Fig_5c_3_TX_Spectrum.png}
+\caption{Transmitted spectrum around the \SI{50}{kHz} IF.}
+\label{fig:txspec}
+\end{figure}
+
+Figure~\ref{fig:txspec} shows the two sidebands at 49 and \SI{51}{kHz} and only
+a small residual line at \SI{50}{kHz}, about \SI{44}{dB} below each sideband,
+from the \SI{-50}{dBc} AD9363 carrier leakage. This confirms the carrier is
+suppressed.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{Fig_5c_2_RX_Waveform.png}
+\caption{Case 1: recovered baseband waveform compared with the original tone.}
+\label{fig:rxwave}
+\end{figure}
+
+Figure~\ref{fig:rxwave} overlays the recovered signal on the original tone for
+the locked baseline. The output follows the input closely, with small amplitude
+errors caused by noise inside the \SI{3.4}{kHz} band. The measured SNR is
+\SI{16.92}{dB} (NMSE 2.031\%), within \SI{0.25}{dB} of the \SI{16.67}{dB}
+prediction. Carrier leakage leaves a \SI{1.64}{mV} DC offset at the output.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{Fig_5c_4_RX_Spectrum.png}
+\caption{Demodulated baseband spectrum after the \SI{3.4}{kHz} LPF.}
+\label{fig:rxspec}
+\end{figure}
+
+In Figure~\ref{fig:rxspec} the \SI{1}{kHz} tone sits at \SI{0}{dB} above a
+noise floor of roughly \SI{-50}{dB} inside the voice band. Above \SI{3.4}{kHz}
+the noise falls off at the \SI{80}{dB/decade} rate of the 4th-order filter, and
+the \SI{100}{kHz} mixing product is fully removed. A small line near
+\SI{3}{kHz} (about \SI{-38}{dB}) is the third harmonic of the tone, most likely
+from ADC clipping of noise peaks. It is far below the signal and does not affect
+intelligibility.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{Fig_5c_5_Phase_Error.png}
+\caption{Effect of carrier phase error (Cases 2 and 3).}
+\label{fig:phase}
+\end{figure}
+
+Figure~\ref{fig:phase} compares the two phase-error cases. With the realistic
+squaring-loop error of \ang{15} plus \ang{1.5} rms jitter (Case~2), the output
+is nearly identical to the baseline at \SI{16.15}{dB} SNR (NMSE 2.427\%), about
+\SI{0.3}{dB} below the prediction. With a \ang{60} error (Case~3) the amplitude
+drops to about half, as $\cos\ang{60} = 0.5$ predicts, and SNR falls to
+\SI{5.35}{dB} (NMSE 29.18\%). Phase lock is therefore essential, and the
+squaring loop keeps the error small enough.
+
+\begin{figure}[H]
+\centering
+\includegraphics[width=0.72\textwidth]{Fig_5c_6_Freq_Offset.png}
+\caption{Case 4: output with an uncorrected \SI{2.4}{Hz} frequency offset.}
+\label{fig:freq}
+\end{figure}
+
+Figure~\ref{fig:freq} shows the output when the receiver LO is offset by
+\SI{2.4}{Hz}, the smallest PLL step of the AD9363, with no carrier tracking. The
+output fades in and out, with nulls near \SI{0.10}{s} and \SI{0.31}{s},
+\SI{0.208}{s} apart, exactly $1/(2\times\SI{2.4}{Hz})$. Even the smallest
+possible open-loop error makes the audio unusable, which is why closed-loop
+carrier recovery is needed.
+
+\begin{table}[H]
+\centering
+\caption{Summary of predicted and simulated performance.}
+\label{tab:summary}
+\small
+\begin{tabular}{@{}l r r r@{}}
+\toprule
+Case & Predicted SNR & Simulated SNR & Simulated NMSE \\
+\midrule
+1: Locked baseline & \SI{16.67}{dB} & \SI{16.92}{dB} & 2.031\% \\
+2: Squaring loop (realistic) & \SI{16.44}{dB} & \SI{16.15}{dB} & 2.427\% \\
+3: \ang{60} phase error & \SI{5.66}{dB} & \SI{5.35}{dB} & 29.18\% \\
+4: \SI{2.4}{Hz} offset & nulls every \SI{0.208}{s} & nulls every $\sim$\SI{0.21}{s} & -- \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+% ---------------------------------------------------------------------------
+\section{Discussion}
+
+The simulations agree with the theory to within about \SI{0.3}{dB} in every
+case. In the most realistic condition (Case~2), the system still delivers
+\SI{16.15}{dB} SNR, \SI{1.15}{dB} above the \SI{15}{dB} voice target, after
+accounting for all BOM losses, TCXO drift and limiter jitter. Cases~3 and~4
+show that the design depends on good carrier recovery, and the squaring loop
+provides it with very little hardware.
+
+The design uses the AD9363 for almost every RF function: FDD operation, both
+PLLs, mixers, filters, AGC and data converters. External RF parts are limited to
+the balun, bias chokes, duplexer, one capacitor and the antenna. The Zynq-7010
+handles all DSP at about 10\% of its resources, which leaves room for later
+features.
+
+\paragraph{Limitations.}
+\begin{itemize}
+  \item No hardware was built or tested. All results come from simulation.
+  \item The voice signal was represented by a single \SI{1}{kHz} tone, not real speech.
+  \item The channel is modelled as AWGN with a fixed fade margin. Multipath and time-varying fading are not modelled.
+  \item The RF stages are represented by a \SI{50}{kHz} low-IF equivalent rather than the actual 906/\SI{924}{MHz} carriers.
+\end{itemize}
+
+\paragraph{Possible improvements.} The \SI{1.64}{mV} DC offset from carrier
+leakage could be removed with a simple DC-blocking or \SI{300}{Hz} high-pass
+filter in the DSP, since the voice band starts at \SI{300}{Hz}. Future work
+would test the design with recorded speech, add a multipath channel model, and
+finally build and measure the two stations.
+
+% ---------------------------------------------------------------------------
+\begin{thebibliography}{9}
+\addcontentsline{toc}{section}{References}
+\bibitem{ad9363} Analog Devices, \emph{AD9363 RF Agile Transceiver Data Sheet}, Rev.~D.
+\bibitem{ug570} Analog Devices, \emph{AD9361 Reference Manual UG-570} (shared AD936x architecture).
+\bibitem{adres} Analog Devices, \emph{SDR Integrated Transceiver Design Resources} (AD9363 design-file package), 2025.
+\bibitem{zynq} AMD/Xilinx, \emph{Zynq-7000 SoC Data Sheet} (XC7Z010).
+\bibitem{tlv} Texas Instruments, \emph{TLV320AIC3104 Low-Power Stereo Audio Codec Data Sheet}.
+\bibitem{parts} Manufacturer data sheets for the parts listed in Appendix~\ref{app:bom} (ECS, Johanson Technology, Coilcraft, MCV Microwave, TE Connectivity/Linx, Murata, Vishay).
+\bibitem{fcc} U.S. Code of Federal Regulations, 47 CFR \S15.249, \emph{Operation within the bands 902--928 MHz, 2400--2483.5 MHz, 5725--5875 MHz, and 24.0--24.25 GHz}.
+\bibitem{matlab} MathWorks, \emph{MATLAB and Simulink documentation} (Signal Processing Toolbox: \texttt{butter}, \texttt{xcorr}).
+\end{thebibliography}
+
+% ---------------------------------------------------------------------------
+\appendix
+\newpage
+\section{Technical Specification Sheet}
+\label{app:spec}
+
+\begin{table}[H]
+\centering
+\small
+\begin{tabularx}{\textwidth}{@{}l L@{}}
+\toprule
+Parameter & Value \\
+\midrule
+System & Full-duplex DSB-SC voice radio, point-to-point, 2 stations \\
+Range & $\sim$\SI{1}{km} (SBU West $\leftrightarrow$ East Campus), \SI{20}{dB} fade margin \\
+Frequencies & Station A: TX 906 / RX \SI{924}{MHz}; Station B: TX 924 / RX \SI{906}{MHz} (902--\SI{928}{MHz} ISM) \\
+Duplexing & FDD, ceramic duplexer, $>\SI{45}{dB}$ TX--RX isolation, single antenna \\
+Modulation / detection & DSB-SC / coherent with squaring-loop carrier recovery \\
+Audio bandwidth & \SI{300}{Hz} -- \SI{3.4}{kHz} (4th-order Butterworth, TX and RX) \\
+Occupied RF bandwidth & \SI{6.8}{kHz} \\
+TX power & \SI{-1.5}{dBm} at transceiver; $\approx$ \SI{-2.9}{dBm} EIRP \\
+Antenna & \SI{915}{MHz} quarter-wave whip, \SI{+1.8}{dBi}, RP-SMA \\
+Receiver noise figure & 2.5--\SI{3.0}{dB} (AD9363) + \SI{0.5}{dB} single-ended penalty \\
+Receiver IF & \SI{50}{kHz} low IF (RX LO \SI{923.95}{MHz} at Station A) \\
+Data converters & 12-bit ADC/DAC ($\pm$\SI{0.625}{V} full scale), \SI{250}{kSPS} DSP rate \\
+Frequency reference & \SI{40}{MHz} TCXO, $\pm$\SI{0.5}{ppm} \\
+LO resolution / jitter & \SI{2.4}{Hz} step / \ang{0.3} rms \\
+TX carrier leakage & \SI{-50}{dBc} \\
+Predicted SNR (link budget) & \SI{17.3}{dB} \\
+Simulated output SNR & \SI{16.92}{dB} (locked), \SI{16.15}{dB} (realistic squaring loop) \\
+Operator interface & \SI{3.5}{mm} TRRS headset (electret mic, \SI{32}{\ohm} earpiece) \\
+Power rails & \SI{+1.3}{V}, \SI{+1.8}{V}, \SI{+3.3}{V} from host power board \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\newpage
+\section{Bill of Materials}
+\label{app:bom}
+
+Quantities are per station. Two identical sets are needed (Station~A and Station~B).
+
+{\centering
+\captionof{table}{Bill of Materials (one station).}
+\label{tab:bom}
+\footnotesize
+\begin{tabularx}{\textwidth}{@{}>{\raggedright\arraybackslash}p{2.3cm} >{\raggedright\arraybackslash}p{3.6cm} L c@{}}
+\toprule
+Sub-assembly & Manufacturer / part number & Key specifications and role & Qty \\
+\midrule
+RF transceiver & Analog Devices AD9363ABCZ & \SI{325}{MHz}--\SI{3.8}{GHz}, 2.5--\SI{3.0}{dB} NF, \SI{-1.5}{dBm} TX used, \SI{-50}{dBc} leakage, \ang{0.3} rms PLL jitter, \SI{2.4}{Hz} LO step, 12-bit ADC/DAC & 1 \\
+Baseband DSP & AMD/Xilinx XC7Z010-1CLG225C & SPI control and FDD state; TX/RX \SI{3.4}{kHz} LPFs, squaring loop, coherent mixer, gain, FIFOs & 1 \\
+\SI{40}{MHz} TCXO & ECS ECS-TXO-25CSMV-400-AN-TR & $\pm$\SI{0.5}{ppm}, clipped sine, \SI{-135}{dBc/Hz} at \SI{1}{kHz}, to XTALN & 1 \\
+TX balun & Johanson 0900BL15C0050001E & 800--\SI{1000}{MHz}, 1:1, \SI{50}{\ohm}, \SI{1.2}{dB} max loss & 1 \\
+RF bias chokes & Coilcraft 0603CS-R10XJL & \SI{100}{nH}, \SI{+1.3}{V} bias to TX1A\_P/N, $\approx$\SI{570}{\ohm} at \SI{906}{MHz} & 2 \\
+FDD duplexer & MCV Microwave DCM series (906/\SI{924}{MHz}) & $\approx$\SI{2.0}{dB} loss per path, $>\SI{45}{dB}$ isolation & 1 \\
+Antenna & TE Connectivity/Linx ANT-916-CW-QW & 865--\SI{965}{MHz}, \SI{+1.8}{dBi}, \SI{50}{\ohm} RP-SMA & 1 \\
+AC-coupling caps & Murata GRM1555C1H101JA01D & \SI{100}{pF} C0G, RX1A\_P coupling and XTALN input & 2 \\
+AD9363 passives & Vishay \SI{14.3}{k\ohm} 1\%; Murata \SI{1}{\micro F} + \SI{1}{\ohm} & RBIAS reference; VCO LDO RC networks & 1 set \\
+Audio codec & TI TLV320AIC3104IRHBR & Mic preamp, 16-bit voice ADC/DAC (I\textsuperscript{2}S), \SI{32}{\ohm} driver & 1 \\
+Headset & COTS \SI{3.5}{mm} TRRS headset & Electret boom mic + \SI{32}{\ohm} earpiece & 1 \\
+\bottomrule
+\end{tabularx}
+\par}
+
+\begin{table}[H]
+\centering
+\caption{Zynq-7010 resource check.}
+\label{tab:zynq}
+\small
+\begin{tabularx}{\textwidth}{@{}l L r r@{}}
+\toprule
+Resource & Requirement & Available & Utilization \\
+\midrule
+Block RAM (buffers) & $\sim$\SI{8}{KB}: two 1024-sample $\times$ 32-bit FIFOs ($\sim$\SI{2}{ms}) & \SI{240}{KB} & 3.3\% \\
+DSP48E1 slices & $\sim$8--10 ($\sim$\SI{15.6}{MMAC/s}) & 80 & 10--12.5\% \\
+LUTs & $\sim$1,800 (AD9363 bus, I\textsuperscript{2}S, SPI, FIFO logic) & 17,600 & $\sim$10.2\% \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+Power rails (\SI{+1.3}{V}, \SI{+1.8}{V}, \SI{+3.3}{V}, for example from ADP5040
+and ADP1755 regulators) are assumed to come from the host power board.
+
+\end{document}
